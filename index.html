@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RF Agent · eLo 字标脸 — 八状态表情系统</title>
+<style>
+  :root{ --ink:#1c1c1c; --bg:#faf9f7; --line:rgba(0,0,0,.12); --muted:#7a7a7a; --card:rgba(0,0,0,.02); --btn:rgba(0,0,0,.05); }
+  @media (prefers-color-scheme:dark){
+    :root{ --ink:#ededed; --bg:#161519; --line:rgba(255,255,255,.16); --muted:#9a9a9a; --card:rgba(255,255,255,.03); --btn:rgba(255,255,255,.08); }
+  }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  body{ background:var(--bg); color:var(--ink); min-height:100vh; display:flex; align-items:center; justify-content:center;
+        font-family:ui-sans-serif,system-ui,-apple-system,"PingFang SC",sans-serif; padding:24px; }
+  .wrap{ border:1px solid var(--line); border-radius:16px; background:var(--card); padding:28px 24px 22px; max-width:560px; width:100%; }
+  h1{ font-size:15px; font-weight:650; text-align:center; margin-bottom:2px; }
+  .cap{ font-size:11.5px; color:var(--muted); text-align:center; margin-bottom:14px; }
+  .box{ display:flex; flex-direction:column; align-items:center; }
+  canvas.main{ width:320px; height:180px; cursor:crosshair; touch-action:none; max-width:100%; }
+  .chip{ display:inline-flex; align-items:center; gap:8px; padding:6px 14px; border-radius:999px; border:1px solid var(--line); font-size:14px; font-weight:600; margin-top:4px; }
+  .dot{ width:9px; height:9px; border-radius:50%; background:var(--acc,#888); transition:background .3s; }
+  .sub{ font-size:12px; color:var(--muted); margin-top:7px; height:16px; text-align:center; }
+  .btns{ display:flex; flex-wrap:wrap; gap:6px; justify-content:center; margin-top:14px; }
+  button{ font:inherit; font-size:12px; padding:5px 11px; border-radius:8px; border:1px solid var(--line); background:var(--btn); color:var(--ink); cursor:pointer; }
+  button.on{ background:var(--acc,#888); color:#fff; border-color:transparent; }
+  .minis{ display:flex; align-items:center; justify-content:center; gap:16px; margin-top:16px; padding-top:13px; border-top:1px dashed var(--line); width:100%; }
+  .mini{ display:flex; flex-direction:column; align-items:center; gap:5px; }
+  .mini .slot{ width:34px; height:34px; border-radius:9px; background:var(--btn); border:1px solid var(--line); display:flex; align-items:center; justify-content:center; }
+  .mini .z{ font-size:9.5px; color:var(--muted); }
+  canvas.c17{ width:17px; height:17px; }
+  .note{ font-size:10.5px; color:var(--muted); margin-top:14px; text-align:center; line-height:1.6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RF Agent · 字标脸 表情系统</h1>
+  <div class="cap">气质:有温度的搭档 · 整脸只有三个变量:眼睑高度 / 瞳孔位置 / 嘴条角度</div>
+  <div class="box">
+    <canvas class="main" id="elCv" aria-label="agent 表情演示"></canvas>
+    <div class="chip"><span class="dot" id="elDot"></span><span id="elLabel">待命</span></div>
+    <div class="sub" id="elSub">原版半垂眼睑 · 瞳孔跟你的鼠标走</div>
+  </div>
+  <div class="btns" id="elBtns"></div>
+  <div class="minis">
+    <div class="mini"><div class="slot"><canvas class="c17" id="elM"></canvas></div><div class="z">17px · 双眼徽标</div></div>
+  </div>
+  <div class="note">
+    风格参考自 eLo 字标(内部研究用,上线前需完成 RF 原创化改造)<br>
+    状态机映射:idle / parsing / queued / generating / retrying(N 档递进)/ awaiting_review / done / error
+  </div>
+</div>
+<script>
+(function(){
+  var reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+  var cvE=document.getElementById('elCv'), dpr=Math.min(devicePixelRatio||1,2);
+  cvE.width=320*dpr; cvE.height=180*dpr; var M=cvE.getContext('2d'); M.scale(dpr,dpr);
+  var mn=document.getElementById('elM'); mn.width=17*3; mn.height=17*3; var Mi=mn.getContext('2d'); Mi.scale(3,3);
+  var root=document.documentElement, label=document.getElementById('elLabel'), sub=document.getElementById('elSub'), btns=document.getElementById('elBtns');
+  function ink(){ return getComputedStyle(document.body).getPropertyValue('--ink').trim()||'#1c1c1c'; }
+  /* state params: lid(+down/-up, frac of R) tilt(inward+) asym(left lid raise) pr(pupil) hap(0/1) mL mAng mCur */
+  var STS=[
+    {k:'idle',cn:'待命',c:'#6b7280',d:'原版半垂眼睑 · 瞳孔跟你的鼠标走', p:{lid:.10,tilt:0,asym:0,pr:17,hap:0,mL:46,mAng:0,mCur:0}},
+    {k:'parsing',cn:'解析剧本',c:'#6366f1',d:'瞳孔逐行扫描 · 像在读台本', p:{lid:.04,tilt:0,asym:0,pr:14,hap:0,mL:34,mAng:0,mCur:0},scan:1},
+    {k:'queued',cn:'排队中',c:'#9ca3af',d:'眼皮越来越沉 · 排队打瞌睡', p:{lid:.44,tilt:0,asym:0,pr:11,hap:0,mL:38,mAng:-.1,mCur:0}},
+    {k:'generating',cn:'生成中',c:'#e0533d',d:'眼睑抬起全神贯注 · 瞳孔微颤', p:{lid:-.2,tilt:0,asym:0,pr:20,hap:0,mL:28,mAng:.05,mCur:0},jit:1},
+    {k:'retrying',cn:'重试 #1',c:'#d97706',d:'眼睑压成斜线 · 越试越拧', p:{lid:-.02,tilt:.34,asym:0,pr:13,hap:0,mL:34,mAng:0,mCur:-.2},esc:1},
+    {k:'awaiting',cn:'等待确认',c:'#0891b2',d:'一只眉挑起来 · 等你的决定', p:{lid:-.06,tilt:0,asym:.34,pr:17,hap:0,mL:36,mAng:.1,mCur:.2}},
+    {k:'done',cn:'完成',c:'#16a34a',d:'眼睛弯成拱 · 嘴条翘起来', p:{lid:.1,tilt:0,asym:0,pr:17,hap:1,mL:50,mAng:0,mCur:.8}},
+    {k:'error',cn:'出错',c:'#dc2626',d:'眼睑外塌 · 嘴条垂下去', p:{lid:.30,tilt:-.28,asym:0,pr:8,hap:0,mL:40,mAng:-.2,mCur:-.35}}
+  ];
+  var cur=JSON.parse(JSON.stringify(STS[0].p));
+  var si=0,n=1,t=0,eT=0,timer=null,retryTimer=null,mx=null,my=null,auto=true;
+  cvE.addEventListener('pointermove',function(e){ var b=cvE.getBoundingClientRect();
+    mx=(e.clientX-b.left)/b.width*320; my=(e.clientY-b.top)/b.height*180; });
+  cvE.addEventListener('pointerleave',function(){ mx=null; my=null; });
+  function face(ctx,FX,FY,R,lw){
+    var IK=ink(); ctx.strokeStyle=IK; ctx.fillStyle=IK; ctx.lineCap='butt';
+    var st=STS[si], esc=st.esc?(1+.5*(n-1)):1;
+    var tilt=cur.tilt*esc, EX=R*1.84;
+    var gx=0,gy=0;
+    if(mx!=null){ var dd=Math.hypot(mx-FX,my-FY)||1; gx=(mx-FX)/dd; gy=(my-FY)/dd; }
+    else { gx=Math.sin(t*.6)*.6; gy=Math.cos(t*.8)*.25; }
+    if(st.scan){ gx=Math.sin(t*3.2)*.85; gy=.3; }
+    if(st.jit){ gx+=Math.sin(t*22)*.06; gy+=Math.cos(t*19)*.05; }
+    var blink=(st.k==='idle'||st.k==='awaiting')&&(t%4.1)<.14;
+    [[-1,0],[1,1]].forEach(function(cfg){
+      var sgn=cfg[0], right=cfg[1], ex=FX+sgn*EX;
+      var lidF=cur.lid+(right?0:-cur.asym)+(blink?.6:0);
+      lidF=Math.max(-.6,Math.min(.72,lidF));
+      ctx.save(); ctx.translate(ex,FY); ctx.rotate(tilt*-sgn);
+      if(cur.hap>.5){ ctx.lineWidth=lw; ctx.beginPath(); ctx.arc(0,R*.15,R*.62,Math.PI,Math.PI*2); ctx.stroke(); ctx.restore(); return; }
+      ctx.lineWidth=lw;
+      ctx.beginPath(); ctx.arc(0,0,R,0,Math.PI*2); ctx.stroke();
+      var ly=lidF*R, hw=Math.sqrt(Math.max(0,R*R-ly*ly));
+      ctx.beginPath(); ctx.moveTo(-hw-(right?0:R*.32),ly); ctx.lineTo(hw+(right?R*.1:0),ly); ctx.stroke();
+      if(!blink){ var pw=Math.max(0,hw-cur.pr*.6);
+        var px=Math.max(-pw,Math.min(pw,gx*hw*.55));
+        ctx.beginPath(); ctx.arc(px,ly+lw*.28,cur.pr,0,Math.PI); ctx.fill(); }
+      ctx.restore();
+    });
+    ctx.lineWidth=lw;
+    ctx.beginPath(); ctx.moveTo(FX-R*.14,FY-R*.78); ctx.lineTo(FX+R*.02,FY+R*.72); ctx.lineTo(FX+R*.5,FY+R*.66); ctx.stroke();
+    var mLen=cur.mL*(R/38), mx0=FX+R*.28, my0=FY+R*1.62;
+    ctx.save(); ctx.translate(mx0,my0); ctx.rotate(-cur.mAng);
+    ctx.beginPath(); ctx.moveTo(0,0);
+    ctx.quadraticCurveTo(mLen/2, cur.mCur*-12*(R/38), mLen,0);
+    ctx.stroke(); ctx.restore();
+  }
+  function draw(){
+    M.clearRect(0,0,320,180);
+    var bob=STS[si].k==='idle'?Math.sin(t*1.5)*2:0;
+    var hop=STS[si].k==='done'?-Math.abs(Math.sin(Math.min((t-eT)*4,Math.PI)))*7:0;
+    face(M,160,74+bob+hop,38,10.5);
+    Mi.clearRect(0,0,17,17);
+    (function(){ var IK=ink(); Mi.strokeStyle=IK; Mi.fillStyle=IK;
+      var R=3.6, lw=1.15, ey=8.5;
+      [[4.6,0],[12.4,1]].forEach(function(c){
+        var lidF=Math.max(-.6,Math.min(.72,cur.lid));
+        Mi.save(); Mi.translate(c[0],ey); Mi.rotate(cur.tilt*(c[1]?1:-1)*-1);
+        if(cur.hap>.5){ Mi.lineWidth=lw; Mi.beginPath(); Mi.arc(0,R*.15,R*.62,Math.PI,Math.PI*2); Mi.stroke(); Mi.restore(); return; }
+        Mi.lineWidth=lw;
+        Mi.beginPath(); Mi.arc(0,0,R,0,7); Mi.stroke();
+        var ly=lidF*R, hw=Math.sqrt(Math.max(0,R*R-ly*ly));
+        Mi.beginPath(); Mi.moveTo(-hw-(c[1]?0:1),ly); Mi.lineTo(hw,ly); Mi.stroke();
+        Mi.beginPath(); Mi.arc(0,ly+.3,Math.max(1,cur.pr*.09),0,Math.PI); Mi.fill();
+        Mi.restore(); });
+    })();
+  }
+  function loop(){ if(!reduce) t+=.016;
+    var tp=STS[si].p;
+    for(var k in cur){ cur[k]+=(tp[k]-cur[k])*.09; }
+    draw(); requestAnimationFrame(loop); }
+  var bs=[];
+  STS.forEach(function(s,i){ var b=document.createElement('button'); b.textContent=s.cn.replace(/ #1/,'');
+    b.onclick=function(){ stopAuto(); go(i); }; bs.push(b); btns.appendChild(b); });
+  var pb=document.createElement('button'); pb.textContent='⏸ 自动'; btns.appendChild(pb);
+  pb.onclick=function(){ auto?stopAuto():startAuto(); };
+  function clearRetry(){ if(retryTimer){clearInterval(retryTimer);retryTimer=null;} n=1; }
+  function go(i){ si=i; eT=t; clearRetry();
+    document.body.style.setProperty('--acc',STS[i].c);
+    label.textContent=STS[i].cn; sub.textContent=STS[i].d;
+    bs.forEach(function(b,k){ b.classList.toggle('on',k===i); });
+    if(STS[i].esc){ n=1; label.textContent='重试 #'+n;
+      retryTimer=setInterval(function(){ n=n%3+1; label.textContent='重试 #'+n; },1500); } }
+  function startAuto(){ auto=true; pb.textContent='⏸ 自动'; timer=setInterval(function(){ go((si+1)%STS.length); },3200); }
+  function stopAuto(){ auto=false; pb.textContent='▶ 自动'; if(timer){clearInterval(timer);timer=null;} }
+  go(0); startAuto(); loop();
+})();
+</script>
+</body>
+</html>
